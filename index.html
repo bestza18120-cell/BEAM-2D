@@ -2277,6 +2277,8 @@ function applyState(s){
   renderSectionPanel();
   renderLoadSystemPanel();
   syncDeflLimitUI();
+  // the date always starts as today (new project, opened file or restored autosave)
+  state.info.date = todayISO();
   syncInfoUI();
   recompute();
 }
