@@ -112,6 +112,19 @@
     text-transform:uppercase;
     letter-spacing:0.06em;
   }
+  .doc-info{display:flex; flex-wrap:wrap; gap:10px 14px; margin:-12px 0 24px; padding:12px 14px;
+    background:var(--surface-2); border:1px solid var(--panel-border); border-radius:10px;}
+  .doc-info .field{display:flex; flex-direction:column; gap:4px; flex:0 1 200px; min-width:150px;}
+  .doc-info .field.grow{flex:1 1 300px;}
+  .doc-info label{font-family:'JetBrains Mono',monospace; font-size:0.68rem; text-transform:uppercase; letter-spacing:0.06em; color:var(--text-soft);}
+  .doc-info .field input{width:100%; box-sizing:border-box; font-size:0.95rem; font-weight:600; padding:6px 8px; border:1px solid var(--border); border-radius:6px; background:var(--input-bg); color:var(--text);}
+  .doc-info input:focus{outline:2px solid var(--steel); outline-offset:1px;}
+  @media print{
+    .header-actions, #verBadge, #updateBar, #toast{display:none !important;}
+    .doc-info{background:none; border:1px solid #999;}
+    .doc-info input{border:none; padding:0; background:none; color:#000;}
+    .doc-info input::placeholder{color:transparent;}
+  }
   .header-actions{display:flex; flex-direction:column; align-items:flex-end; gap:4px;}
   .header-actions .btns{display:flex; gap:8px; flex-wrap:wrap; justify-content:flex-end;}
   #saveStatus{font-family:'JetBrains Mono',monospace; font-size:0.68rem; color:var(--text-soft); text-align:right;}
@@ -387,6 +400,11 @@
       <div id="saveStatus">ยังไม่ได้บันทึก — กด Save As เพื่อบันทึกเป็นไฟล์ .beam</div>
     </div>
   </header>
+  <div class="doc-info" id="docInfo">
+    <div class="field"><label for="infoBeam">ชื่อคาน</label><input type="text" id="infoBeam" placeholder="เช่น B1, GB2" autocomplete="off"></div>
+    <div class="field grow"><label for="infoProject">Project</label><input type="text" id="infoProject" placeholder="ชื่อโครงการ" autocomplete="off"></div>
+    <div class="field"><label for="infoDate">วันที่</label><input type="date" id="infoDate"></div>
+  </div>
   <input type="file" id="fileInput" accept=".beam,.json,.html,application/json,text/html" hidden>
 
   <div id="toast" style="position:fixed; bottom:20px; right:20px; background:var(--toast-bg); color:var(--toast-text); padding:10px 16px; border-radius:4px; font-family:'JetBrains Mono',monospace; font-size:0.78rem; box-shadow:4px 4px 0 var(--shadow); opacity:0; pointer-events:none; transition:opacity 0.25s ease; z-index:999;"></div>
@@ -709,8 +727,28 @@ function fmtSig(n, d=3){
 }
 
 /* ============== STATE ============== */
+function todayISO(){
+  const d = new Date(), z = n=> String(n).padStart(2,'0');
+  return `${d.getFullYear()}-${z(d.getMonth()+1)}-${z(d.getDate())}`;
+}
+// title block: beam name / project / date (shown at the top, saved in the .beam file)
+function ensureInfo(s){
+  const i = (s.info && typeof s.info === 'object') ? s.info : {};
+  s.info = { beam: String(i.beam ?? ''), project: String(i.project ?? ''), date: String(i.date ?? '') };
+}
+function syncInfoUI(){
+  $('#infoBeam').value = state.info.beam;
+  $('#infoProject').value = state.info.project;
+  $('#infoDate').value = state.info.date;
+  updateDocTitle();
+}
+function updateDocTitle(){
+  const parts = [state.info.beam, state.info.project].map(v=>v.trim()).filter(Boolean);
+  document.title = parts.length ? `${parts.join(' · ')} — Beam 2D` : 'Beam 2D — คำนวณคาน';
+}
 function defaultState(){
   return {
+    info: { beam:'', project:'', date: todayISO() },
     L: 6,
     supports: [
       { id:1, key:'A', type:'pin', pos:0 },
@@ -2225,6 +2263,7 @@ function migrateState(s, format){
   s.loads.forEach(l=>{ if (!l.cat) l.cat = 'DL'; });
   ensureSection(s);
   ensureLoadSystem(s);
+  ensureInfo(s);
   return s;
 }
 
@@ -2238,6 +2277,7 @@ function applyState(s){
   renderSectionPanel();
   renderLoadSystemPanel();
   syncDeflLimitUI();
+  syncInfoUI();
   recompute();
 }
 
@@ -2272,6 +2312,11 @@ function parseProjectText(text){
   throw new Error('ไม่พบข้อมูล Beam 2D ในไฟล์นี้');
 }
 
+// file name from the beam name (characters Windows/macOS do not allow are replaced)
+function beamFilename(){
+  const n = (state.info && state.info.beam || '').trim().replace(/[\\/:*?"<>|\x00-\x1f]+/g, '_').replace(/\s+/g,' ').slice(0, 80);
+  return n ? `${n}.beam` : '';
+}
 function defaultFilename(){
   const stamp = new Date().toISOString().slice(0,16).replace(/[:T]/g,'-');
   return `beam-${stamp}.beam`;
@@ -2305,7 +2350,7 @@ function markSaved(name, handle){
 
 async function doSaveAs(){
   const content = serializeProject();
-  const suggested = currentName && currentName.endsWith('.beam') ? currentName : defaultFilename();
+  const suggested = beamFilename() || (currentName && currentName.endsWith('.beam') ? currentName : defaultFilename());
   if (window.showSaveFilePicker){
     try {
       const handle = await window.showSaveFilePicker({ suggestedName: suggested, types: PICKER_TYPES });
@@ -2399,6 +2444,13 @@ function doNew(){
 }
 
 $('#newBtn').addEventListener('click', doNew);
+[['#infoBeam','beam'],['#infoProject','project'],['#infoDate','date']].forEach(([sel,key])=>{
+  $(sel).addEventListener('input', (e)=>{
+    state.info[key] = e.target.value;
+    updateDocTitle();
+    onStateChanged();
+  });
+});
 $('#openBtn').addEventListener('click', doOpen);
 $('#saveAsBtn').addEventListener('click', doSaveAs);
 $('#saveOverwriteBtn').addEventListener('click', doSave);
