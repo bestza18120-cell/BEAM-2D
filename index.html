@@ -1133,24 +1133,27 @@ function withResultCombo(reactionResult, fn){
   if (reactionResult && reactionResult.combo) activeCombo = reactionResult.combo;
   try { return fn(); } finally { activeCombo = prev; }
 }
-function shearAt(x, reactionResult){
-  return withResultCombo(reactionResult, ()=> shearAtRaw(x, reactionResult));
+// side: 'R' = value just right of x (includes a reaction/point load AT x, default),
+//       'L' = value just left of x (excludes it). At x = L the beam ends, so 'L' is the real end value.
+function atOrLeft(pos, x, side){ return side === 'L' ? pos < x - 1e-9 : pos <= x + 1e-9; }
+function shearAt(x, reactionResult, side){
+  return withResultCombo(reactionResult, ()=> shearAtRaw(x, reactionResult, side));
 }
-function momentAt(x, reactionResult){
-  return withResultCombo(reactionResult, ()=> momentAtRaw(x, reactionResult));
+function momentAt(x, reactionResult, side){
+  return withResultCombo(reactionResult, ()=> momentAtRaw(x, reactionResult, side));
 }
-function shearAtRaw(x, reactionResult){
+function shearAtRaw(x, reactionResult, side){
   const supports = getActiveSupports();
   let V = 0;
   for (const s of supports){
-    if (s.pos <= x + 1e-9){
+    if (atOrLeft(s.pos, x, side)){
       const r = reactionResult.reactions[s.key];
       if (r) V += r.F;
     }
   }
   for (const ld of calcLoads()){
     if (ld.kind === 'point'){
-      if (ld.pos <= x + 1e-9) V -= effMag(ld);
+      if (atOrLeft(ld.pos, x, side)) V -= effMag(ld);
     } else if (isDist(ld)){
       V -= distLeftOf(ld, x).F;
     }
@@ -1158,11 +1161,11 @@ function shearAtRaw(x, reactionResult){
   return V;
 }
 
-function momentAtRaw(x, reactionResult){
+function momentAtRaw(x, reactionResult, side){
   const supports = getActiveSupports();
   let M = 0;
   for (const s of supports){
-    if (s.pos <= x + 1e-9){
+    if (atOrLeft(s.pos, x, side)){
       const r = reactionResult.reactions[s.key];
       if (r) {
         M += r.F * (x - s.pos);
@@ -1172,11 +1175,11 @@ function momentAtRaw(x, reactionResult){
   }
   for (const ld of calcLoads()){
     if (ld.kind === 'point'){
-      if (ld.pos <= x + 1e-9) M -= effMag(ld) * (x - ld.pos);
+      if (atOrLeft(ld.pos, x, side)) M -= effMag(ld) * (x - ld.pos);
     } else if (isDist(ld)){
       M -= distLeftOf(ld, x).M;
     } else if (ld.kind === 'moment'){
-      if (ld.pos <= x + 1e-9) M += effMag(ld);
+      if (atOrLeft(ld.pos, x, side)) M += effMag(ld);
     }
   }
   return M;
@@ -1197,19 +1200,24 @@ function computeDiagrams(reactionResult, nSteps=240){
   for (let i=0;i<=nSteps;i++){
     xs.push(L * i/nSteps);
   }
-  const eps = L*0.0005 || 0.001;
-  const extra = [];
-  critical.forEach(c=>{
-    extra.push(clamp(c-eps,0,L));
-    extra.push(clamp(c+eps,0,L));
-    extra.push(c);
+  // at every critical point take the exact left and right limits (no ±eps offset),
+  // so a jump is drawn as a vertical line and both ends of a span report the true value
+  const tol = Math.max(1e-9, L*1e-9);
+  const crit = Array.from(critical).map(c=>clamp(c,0,L));
+  const isCrit = (x)=> crit.some(c=>Math.abs(c-x) <= tol);
+  const pts = [];
+  xs.forEach(x=>{ if (!isCrit(x)) pts.push({x, side:'R'}); });
+  crit.forEach(c=>{
+    if (c > tol)     pts.push({x:c, side:'L'});   // just left  (not at x = 0)
+    if (c < L - tol) pts.push({x:c, side:'R'});   // just right (not at x = L)
   });
-  const allXs = Array.from(new Set([...xs, ...extra])).sort((a,b)=>a-b);
+  pts.sort((a,b)=> a.x - b.x || (a.side === 'L' ? -1 : 1));
 
-  const shearVals = allXs.map(x=>shearAt(x, reactionResult));
-  const momentVals = allXs.map(x=>momentAt(x, reactionResult));
-
-  return { xs: allXs, V: shearVals, M: momentVals };
+  return {
+    xs: pts.map(p=>p.x),
+    V:  pts.map(p=>shearAt(p.x, reactionResult, p.side)),
+    M:  pts.map(p=>momentAt(p.x, reactionResult, p.side))
+  };
 }
 function round4(n){ return Math.round(n*10000)/10000; }
 
@@ -1919,7 +1927,8 @@ function drawCursor(){
   stage.querySelectorAll('.cursor').forEach(n=>n.remove());
   if (cursorX === null || !lastCalc){ readoutEl.hidden = true; return; }
   const x = clamp(cursorX, 0, state.L);
-  const vx = shearAt(x, lastCalc.V), mx = momentAt(x, lastCalc.M);
+  const endSide = x >= state.L - 1e-9 ? 'L' : 'R';   // at the right end read the value inside the beam
+  const vx = shearAt(x, lastCalc.V, endSide), mx = momentAt(x, lastCalc.M, endSide);
   const u = '';
   const xs = `x=${x.toFixed(2)} m`;
   const kn = (r)=> r.combo ? ` (${r.combo.name})` : '';
