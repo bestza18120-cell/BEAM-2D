@@ -140,6 +140,15 @@
     box-shadow:0 2px 0 var(--btn-shadow);
   }
   #updateBar[hidden]{display:none;}
+  #closeDlg{
+    margin:auto;
+    background:var(--surface); color:var(--text); border:1.5px solid var(--border); border-radius:6px;
+    padding:20px; width:min(400px, calc(100vw - 32px)); box-shadow:var(--panel-shadow);
+  }
+  #closeDlg::backdrop{background:rgba(0,0,0,0.55);}
+  #closeDlg h2{margin:0 0 8px; font-size:1rem;}
+  #closeDlg p{margin:0 0 16px; font-size:0.85rem; line-height:1.6; color:var(--text-soft);}
+  #closeDlg .btns{display:flex; gap:8px; justify-content:flex-end; flex-wrap:wrap;}
   body.has-update-bar{padding-top:84px;}
   #readout{
     position:fixed; left:0; right:0; bottom:14px; margin:0 auto; width:fit-content; z-index:998;
@@ -382,6 +391,14 @@
   <span id="updateText">🔔 มี Beam 2D เวอร์ชันใหม่</span>
   <button id="updateBtn">อัปเดตเลย</button>
 </div>
+<dialog id="closeDlg" aria-labelledby="closeDlgTitle">
+  <h2 id="closeDlgTitle">บันทึกงานก่อนปิดไหม?</h2>
+  <p>มีการแก้ไขที่ยังไม่บันทึกเป็นไฟล์ .beam บันทึกเสร็จแล้วปิดโปรแกรมได้เลย</p>
+  <div class="btns">
+    <button id="closeDlgStay">ทำงานต่อ</button>
+    <button id="closeDlgSave" class="primary" autofocus>💾 บันทึก</button>
+  </div>
+</dialog>
 
 <div class="wrap">
 
@@ -2486,6 +2503,30 @@ if ('launchQueue' in window){
   });
 }
 
+/* ============== เตือนให้ Save ก่อนปิดโปรแกรม ==============
+   เบราว์เซอร์ไม่ยอมให้แก้ข้อความหรือเพิ่มปุ่ม Save ในกล่องเตือนตอนปิด
+   จึงทำ 2 ขั้น: กล่องของเบราว์เซอร์ก่อน → ถ้ากดยกเลิก (ยังไม่ปิด) แสดงกล่องที่มีปุ่มบันทึก */
+let skipCloseWarning = false;   // true ตอนรีโหลดเพื่ออัปเดตเวอร์ชัน
+const closeDlg = $('#closeDlg');
+window.addEventListener('beforeunload', (e)=>{
+  if (skipCloseWarning) return;
+  // commit ช่องที่พิมพ์ค้างอยู่ ไม่งั้นค่าที่เพิ่งพิมพ์จะไม่ถูกนับว่าแก้ไข
+  const a = document.activeElement;
+  if (a && a.tagName === 'INPUT') a.blur();
+  if (!dirty) return;
+  writeAutosave();              // ไม่รอ debounce 400ms
+  e.preventDefault();
+  e.returnValue = true;         // เบราว์เซอร์รุ่นเก่า
+  // timer หยุดระหว่างกล่องของเบราว์เซอร์เปิดอยู่ จึงทำงานเฉพาะเมื่อผู้ใช้เลือกไม่ปิด
+  clearTimeout(closeDlg._t);
+  closeDlg._t = setTimeout(()=>{ if (dirty && !closeDlg.open) closeDlg.showModal(); }, 300);
+});
+$('#closeDlgStay').addEventListener('click', ()=> closeDlg.close());
+$('#closeDlgSave').addEventListener('click', async ()=>{
+  await doSave();               // ยังไม่มีไฟล์ → เปิด Save As ให้เอง
+  if (!dirty) closeDlg.close(); // ยกเลิกหรือบันทึกไม่สำเร็จ → กล่องยังอยู่
+});
+
 /* ============== THEME (มืด / สว่าง) ============== */
 const themeBtn = $('#themeBtn');
 const themeMeta = document.querySelector('meta[name="theme-color"]');
@@ -2612,6 +2653,7 @@ if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol)){
         // รีโหลดเฉพาะตอนผู้ใช้กด "อัปเดตเลย" (ไม่ใช่ตอนติดตั้ง SW ครั้งแรก)
         if (refreshing || !updateRequested) return;
         refreshing = true;
+        skipCloseWarning = true;       // งานเก็บใน autosave แล้ว ไม่ต้องเตือน
         location.reload();
       });
       // เช็กอัปเดตเป็นระยะ และทุกครั้งที่กลับมาที่แอป
