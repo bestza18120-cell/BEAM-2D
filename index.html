@@ -126,6 +126,7 @@
     .doc-info input::placeholder{color:transparent;}
   }
   .header-actions{display:flex; flex-direction:column; align-items:flex-end; gap:4px;}
+  @media (min-width:900px){ header .tag{flex:1 1 200px;} } /* ให้คำอธิบายตัดบรรทัดแทนที่จะดันปุ่มตกแถว */
   .header-actions .btns{display:flex; gap:8px; flex-wrap:wrap; justify-content:flex-end;}
   #saveStatus{font-family:'JetBrains Mono',monospace; font-size:0.68rem; color:var(--text-soft); text-align:right;}
   #saveStatus .dirty{color:var(--load); font-weight:700;}
@@ -237,6 +238,10 @@
   }
   button:hover{box-shadow:2px 2px 0 var(--btn-shadow);}
   button:active{transform:translate(2px,2px); box-shadow:none;}
+  .field input.pending, .field input.pending:focus{border-color:var(--load); outline-color:var(--load);}
+  #beamLengthHint{font-size:0.72rem; font-weight:600; color:var(--load);}
+  #undoBtn, #redoBtn{font-size:1.05rem; line-height:1; padding:8px 12px;}
+  button:disabled{opacity:0.4; cursor:default; box-shadow:none; transform:none;}
   button.primary{background:var(--accent); color:var(--accent-text); border-color:var(--accent);}
   button.danger{background:var(--danger); color:#fff; border-color:var(--danger);}
   button:focus-visible{outline:2px solid var(--steel); outline-offset:2px;}
@@ -408,6 +413,8 @@
     <div class="header-actions">
       <div class="btns">
         <button id="themeBtn" title="สลับเป็นธีมสว่าง" aria-label="สลับธีม">☀️</button>
+        <button id="undoBtn" title="Undo — ย้อนกลับ (Ctrl+Z)" aria-label="Undo" disabled>↶</button>
+        <button id="redoBtn" title="Redo — ทำซ้ำ (Ctrl+Y)" aria-label="Redo" disabled>↷</button>
         <button id="newBtn" title="เริ่มโปรเจกต์ใหม่">🆕 ใหม่</button>
         <button id="openBtn" title="เปิดไฟล์ .beam (หรือไฟล์ .html ที่เซฟจากเวอร์ชันเก่า)">📂 เปิด</button>
         <button class="primary" id="saveAsBtn">💾 Save As</button>
@@ -467,7 +474,8 @@
     <div class="controls">
       <div class="field">
         <label>ความยาวคาน L (m)</label>
-        <input type="text" inputmode="decimal" id="beamLength" value="6" min="0.5" step="0.1">
+        <input type="text" inputmode="decimal" id="beamLength" value="6" min="0.5" step="0.1" aria-describedby="beamLengthHint">
+        <span id="beamLengthHint" aria-live="polite" hidden>↵ กด Enter เพื่อใช้ค่านี้</span>
       </div>
     </div>
     <div class="controls" style="border-bottom:none;">
@@ -1459,7 +1467,7 @@ function renderDiagram(svg, xs, ys, color, unit){
 
 /* ============== MAIN RECOMPUTE ============== */
 function recompute(){
-  state.L = Math.max(0.1, evalMathInput(beamLengthInput.value, state.L) || 0.1);
+  state.L = Math.max(0.1, state.L || 0.1);
   state.supports.forEach(s=>{ s.pos = clamp(s.pos, 0, state.L); });
   relabelSupports();
 
@@ -2113,11 +2121,20 @@ shearComboSel.addEventListener('change', ()=>{ state.shearCombo = shearComboSel.
 momentComboSel.addEventListener('change', ()=>{ state.momentCombo = momentComboSel.value; recompute(); });
 
 /* ============== EVENTS: form inputs ============== */
+// ใช้ค่าเมื่อพิมพ์เสร็จ (Enter / ออกจากช่อง) เท่านั้น — ถ้าคำนวณทุกตัวอักษร การพิมพ์ "12"
+// จะผ่าน L = 1 แล้วดึง support ทุกตัวมาที่ 1 m
+function setLengthPending(on){
+  beamLengthInput.classList.toggle('pending', on);
+  $('#beamLengthHint').hidden = !on;
+}
 beamLengthInput.addEventListener('change', ()=>{
+  state.L = evalMathInput(beamLengthInput.value, state.L);
   recompute();
   beamLengthInput.value = round4(state.L);
+  setLengthPending(false);
 });
-beamLengthInput.addEventListener('input', recompute);
+beamLengthInput.addEventListener('input', ()=> setLengthPending(beamLengthInput.value.trim() !== String(round4(state.L))));
+beamLengthInput.addEventListener('blur', ()=>{ beamLengthInput.value = round4(state.L); setLengthPending(false); });
 
 $('#addSupport').addEventListener('click', ()=>{
   const L = state.L;
@@ -2214,7 +2231,7 @@ stage.addEventListener('pointermove', (e)=>{
 });
 
 ['pointerup','pointercancel','pointerleave'].forEach(evt=>{
-  stage.addEventListener(evt, ()=>{ dragTarget = null; });
+  stage.addEventListener(evt, ()=>{ dragTarget = null; commitHistory(); }); // ลาก 1 ครั้ง = undo 1 ขั้น
 });
 
 /* =====================================================================
@@ -2261,7 +2278,69 @@ function onStateChanged(){
   if (!appReady) return;
   if (!dirty){ dirty = true; updateStatus(); }
   scheduleAutosave();
+  commitHistory();
 }
+
+/* ---- UNDO / REDO ----
+   เก็บ state ทั้งก้อนเป็น JSON ทุกครั้งที่มีการแก้ไข — ฟีเจอร์ใหม่ที่เก็บค่าใน state
+   และเรียก recompute() จะ undo ได้เองโดยไม่ต้องเขียนเพิ่ม */
+const HISTORY_MAX = 100;
+const VIEW_KEYS = ['showCombo','shearCombo','momentCombo','deflCombo']; // แค่เลือกว่าจะดู combo ไหน ไม่นับเป็นการแก้ไข
+const LIVE_IDS = ['infoBeam','infoProject','infoDate'];    // ช่องที่อัปเดตทุกตัวอักษร
+let undoStack = [], redoStack = [];
+let histCur = null;         // snapshot ของสถานะปัจจุบัน
+let savedSnap = null;       // snapshot ตอนบันทึกล่าสุด (null = ยังไม่เคย)
+let editingEl = null;       // ช่องที่กำลังพิมพ์ ยังไม่ commit
+const isLive = (n)=> !!n && LIVE_IDS.includes(n.id);
+const withoutView = (json)=> JSON.stringify(JSON.parse(json), (k,v)=> VIEW_KEYS.includes(k) ? undefined : v);
+
+function updateHistoryButtons(){
+  $('#undoBtn').disabled = !undoStack.length;
+  $('#redoBtn').disabled = !redoStack.length;
+}
+function resetHistory(){
+  undoStack = []; redoStack = [];
+  histCur = JSON.stringify(state);
+  updateHistoryButtons();
+}
+function commitHistory(force){
+  if (!appReady || histCur === null) return;
+  if (!force && (dragTarget || isLive(editingEl))) return; // รอให้ลาก/พิมพ์เสร็จก่อน
+  const now = JSON.stringify(state);
+  if (now === histCur) return;
+  if (withoutView(now) !== withoutView(histCur)){
+    undoStack.push(histCur);
+    if (undoStack.length > HISTORY_MAX) undoStack.shift();
+    redoStack = [];
+  }
+  histCur = now;
+  updateHistoryButtons();
+}
+function stepHistory(from, to, msg){
+  if (dragTarget) return;
+  commitHistory(true);
+  if (!from().length) return;
+  const target = JSON.parse(from().pop());
+  to().push(histCur);
+  // คง combo ที่กำลังดูอยู่ไว้ ถ้ายังมีอยู่ในสถานะนั้น
+  VIEW_KEYS.forEach(k=>{ if (target.combos.some(c=>c.id===state[k])) target[k] = state[k]; });
+  editingEl = null;
+  appReady = false;
+  applyState(target, true);
+  appReady = true;
+  histCur = JSON.stringify(state);
+  dirty = histCur !== savedSnap;   // ย้อนกลับมาตรงกับที่บันทึกไว้ = ไม่มีอะไรค้าง
+  updateStatus();
+  scheduleAutosave();
+  updateHistoryButtons();
+  showToast(msg);
+}
+function undo(){ stepHistory(()=>undoStack, ()=>redoStack, '↶ ย้อนกลับแล้ว'); }
+function redo(){ stepHistory(()=>redoStack, ()=>undoStack, '↷ ทำซ้ำแล้ว'); }
+$('#undoBtn').addEventListener('click', undo);
+$('#redoBtn').addEventListener('click', redo);
+document.addEventListener('input', (e)=>{ editingEl = e.target; }, true);   // capture: ก่อน listener ของช่อง
+['change','focusout'].forEach(t=> document.addEventListener(t, ()=>{ editingEl = null; commitHistory(); }));
 
 /* ---- autosave ลงเครื่อง (กันงานหายตอนปิดแอป/อัปเดตเวอร์ชัน) ---- */
 function writeAutosave(){
@@ -2293,18 +2372,20 @@ function migrateState(s, format){
   return s;
 }
 
-function applyState(s){
+function applyState(s, keepDate){
   state = migrateState(s);
   const loadIds = state.loads.map(l=>l.id);
   const supportIds = state.supports.map(x=>x.id);
   nextId = (loadIds.length ? Math.max(...loadIds) : 0) + 1;
   nextSupportId = (supportIds.length ? Math.max(...supportIds) : 0) + 1;
   beamLengthInput.value = state.L;
+  setLengthPending(false);
   renderSectionPanel();
   renderLoadSystemPanel();
   syncDeflLimitUI();
   // the date always starts as today (new project, opened file or restored autosave)
-  state.info.date = todayISO();
+  // (ยกเว้น undo/redo ที่ต้องคืนวันที่เดิม)
+  if (!keepDate) state.info.date = todayISO();
   syncInfoUI();
   recompute();
 }
@@ -2372,6 +2453,7 @@ function markSaved(name, handle){
   currentName = name;
   currentHandle = handle || null;
   dirty = false;
+  savedSnap = JSON.stringify(state);
   updateStatus();
   writeAutosave();
 }
@@ -2424,9 +2506,10 @@ async function loadFromFile(file, handle){
     appReady = false;
     applyState(s);
     appReady = true;
+    resetHistory();
     if (legacy){
       markSaved(null, null);
-      dirty = true; updateStatus(); writeAutosave();
+      dirty = true; savedSnap = null; updateStatus(); writeAutosave();
       showToast('✓ นำเข้าจากไฟล์ .html เวอร์ชันเก่าแล้ว — กด Save As เพื่อเก็บเป็น .beam');
     } else {
       markSaved(file.name, handle || null);
@@ -2467,6 +2550,7 @@ function doNew(){
   appReady = false;
   applyState(defaultState());
   appReady = true;
+  resetHistory();
   markSaved(null, null);
   showToast('เริ่มโปรเจกต์ใหม่');
 }
@@ -2484,10 +2568,19 @@ $('#saveAsBtn').addEventListener('click', doSaveAs);
 $('#saveOverwriteBtn').addEventListener('click', doSave);
 
 // Ctrl/Cmd + S = Save, Ctrl/Cmd + Shift + S = Save As, Ctrl/Cmd + O = Open
+// Ctrl/Cmd + Z = Undo, Ctrl/Cmd + Y หรือ Ctrl/Cmd + Shift + Z = Redo
 document.addEventListener('keydown', (e)=>{
   if (!(e.ctrlKey || e.metaKey)) return;
-  const k = e.key.toLowerCase();
-  if (k === 's'){ e.preventDefault(); e.shiftKey ? doSaveAs() : doSave(); }
+  // แป้นพิมพ์ภาษาไทย: e.key เป็นอักษรไทย จึงดูจากตำแหน่งปุ่มแทน
+  const k = /^[a-z]$/i.test(e.key) ? e.key.toLowerCase() : e.code.replace(/^Key/,'').toLowerCase();
+  if ((k === 'z' || k === 'y') && !e.altKey){
+    if (closeDlg.open) return;
+    // กำลังพิมพ์ค้างในช่อง → ปล่อยให้เบราว์เซอร์ undo ตัวอักษรในช่องนั้น
+    if (editingEl && editingEl === document.activeElement && !isLive(editingEl)) return;
+    e.preventDefault();
+    (k === 'y' || e.shiftKey) ? redo() : undo();
+  }
+  else if (k === 's'){ e.preventDefault(); e.shiftKey ? doSaveAs() : doSave(); }
   else if (k === 'o'){ e.preventDefault(); doOpen(); }
 });
 
@@ -2687,6 +2780,8 @@ if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol)){
     applyState(defaultState());
   }
   appReady = true;
+  resetHistory();
+  savedSnap = dirty ? null : histCur;
   updateStatus();
 })();
 </script>
