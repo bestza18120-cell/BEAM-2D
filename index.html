@@ -239,7 +239,6 @@
   button:hover{box-shadow:2px 2px 0 var(--btn-shadow);}
   button:active{transform:translate(2px,2px); box-shadow:none;}
   .field input.pending, .field input.pending:focus{border-color:var(--load); outline-color:var(--load);}
-  #beamLengthHint{font-size:0.72rem; font-weight:600; color:var(--load);}
   #undoBtn, #redoBtn{font-size:1.05rem; line-height:1; padding:8px 12px;}
   button:disabled{opacity:0.4; cursor:default; box-shadow:none; transform:none;}
   button.primary{background:var(--accent); color:var(--accent-text); border-color:var(--accent);}
@@ -474,8 +473,7 @@
     <div class="controls">
       <div class="field">
         <label>ความยาวคาน L (m)</label>
-        <input type="text" inputmode="decimal" id="beamLength" value="6" min="0.5" step="0.1" aria-describedby="beamLengthHint">
-        <span id="beamLengthHint" aria-live="polite" hidden>↵ กด Enter เพื่อใช้ค่านี้</span>
+        <input type="text" inputmode="decimal" id="beamLength" value="6" min="0.5" step="0.1">
       </div>
     </div>
     <div class="controls" style="border-bottom:none;">
@@ -2125,7 +2123,6 @@ momentComboSel.addEventListener('change', ()=>{ state.momentCombo = momentComboS
 // จะผ่าน L = 1 แล้วดึง support ทุกตัวมาที่ 1 m
 function setLengthPending(on){
   beamLengthInput.classList.toggle('pending', on);
-  $('#beamLengthHint').hidden = !on;
 }
 beamLengthInput.addEventListener('change', ()=>{
   state.L = evalMathInput(beamLengthInput.value, state.L);
